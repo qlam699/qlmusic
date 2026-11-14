@@ -2,6 +2,8 @@
 
 Client-only playlist app (YouTube / SoundCloud) synced via GitHub Gist.
 
+Link: https://qlam699.github.io/qlmusic/
+
 ## Develop
 
 ```bash

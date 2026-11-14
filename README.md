@@ -1,32 +1,54 @@
-# React + TypeScript + Vite
+# qlmusic
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+Client-only playlist app (YouTube / SoundCloud) synced via GitHub Gist.
 
-Currently, two official plugins are available:
+## Develop
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```bash
+npm install
+npm run dev
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+## Production on GitHub Pages
+
+This project is set up for **project Pages** at:
+
+`https://<your-username>.github.io/qlmusic/`
+
+### 1. Push the repo to GitHub
+
+```bash
+git remote add origin https://github.com/<your-username>/qlmusic.git
+git add .
+git commit -m "Prepare GitHub Pages deploy"
+git push -u origin master
+```
+
+If your repository name is **not** `qlmusic`, edit `base` in [`vite.config.ts`](vite.config.ts) to match:
+
+```ts
+base: '/your-repo-name/',
+```
+
+### 2. Enable Pages (Actions)
+
+1. Open the repo on GitHub → **Settings** → **Pages**
+2. Under **Build and deployment** → **Source**, choose **GitHub Actions**
+3. Push to `master`/`main` (or run the **Deploy to GitHub Pages** workflow manually)
+
+The workflow in [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) builds with Vite and publishes `dist/`.
+
+### 3. Open the site
+
+After the workflow is green:
+
+`https://<your-username>.github.io/qlmusic/`
+
+Settings (PAT / Gist) stay in each visitor’s browser `localStorage` — nothing is stored on GitHub Pages itself.
+
+## Build locally
+
+```bash
+npm run build
+npm run preview
+```

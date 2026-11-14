@@ -1,0 +1,542 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
+import type { Track } from '../types'
+import { extractYouTubeId, formatDuration } from '../lib/url'
+import { WaveformSeek } from './WaveformSeek'
+
+declare global {
+  interface Window {
+    YT?: {
+      Player: new (
+        el: HTMLElement | string,
+        opts: {
+          videoId: string
+          width?: number | string
+          height?: number | string
+          playerVars?: Record<string, number | string>
+          events?: {
+            onReady?: (e: { target: YTPlayer }) => void
+            onStateChange?: (e: { data: number; target: YTPlayer }) => void
+          }
+        },
+      ) => YTPlayer
+      PlayerState: { PLAYING: number; PAUSED: number; ENDED: number; BUFFERING: number }
+    }
+    onYouTubeIframeAPIReady?: () => void
+    SC?: {
+      Widget: {
+        (iframe: HTMLIFrameElement): SCWidget
+        Events: {
+          READY: string
+          PLAY: string
+          PAUSE: string
+          FINISH: string
+          PLAY_PROGRESS: string
+        }
+      }
+    }
+  }
+}
+
+interface YTPlayer {
+  destroy: () => void
+  getDuration: () => number
+  getCurrentTime: () => number
+  playVideo: () => void
+  pauseVideo: () => void
+  seekTo: (seconds: number, allowSeekAhead: boolean) => void
+  getPlayerState: () => number
+  setVolume: (volume: number) => void
+  mute: () => void
+  unMute: () => void
+  isMuted: () => boolean
+}
+
+interface SCWidget {
+  bind: (event: string, cb: (data?: { currentPosition?: number }) => void) => void
+  getDuration: (cb: (ms: number) => void) => void
+  getPosition: (cb: (ms: number) => void) => void
+  play: () => void
+  pause: () => void
+  seekTo: (ms: number) => void
+  setVolume: (volume: number) => void
+}
+
+const VOLUME_KEY = 'qlmusic.volume'
+
+function loadVolume(): number {
+  try {
+    const raw = localStorage.getItem(VOLUME_KEY)
+    if (raw == null) return 80
+    const n = Number(raw)
+    if (!Number.isFinite(n)) return 80
+    return Math.max(0, Math.min(100, Math.round(n)))
+  } catch {
+    return 80
+  }
+}
+
+function saveVolume(volume: number) {
+  localStorage.setItem(VOLUME_KEY, String(volume))
+}
+
+function loadYouTubeApi(): Promise<void> {
+  if (window.YT?.Player) return Promise.resolve()
+  return new Promise((resolve) => {
+    const prev = window.onYouTubeIframeAPIReady
+    window.onYouTubeIframeAPIReady = () => {
+      prev?.()
+      resolve()
+    }
+    if (!document.querySelector('script[data-yt-api]')) {
+      const s = document.createElement('script')
+      s.src = 'https://www.youtube.com/iframe_api'
+      s.dataset.ytApi = '1'
+      document.head.appendChild(s)
+    }
+  })
+}
+
+function loadSoundCloudApi(): Promise<void> {
+  if (window.SC?.Widget) return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    const existing = document.querySelector('script[data-sc-api]') as HTMLScriptElement | null
+    if (existing) {
+      existing.addEventListener('load', () => resolve())
+      existing.addEventListener('error', () => reject(new Error('SoundCloud API failed')))
+      return
+    }
+    const s = document.createElement('script')
+    s.src = 'https://w.soundcloud.com/player/api.js'
+    s.dataset.scApi = '1'
+    s.onload = () => resolve()
+    s.onerror = () => reject(new Error('SoundCloud API failed'))
+    document.head.appendChild(s)
+  })
+}
+
+interface PlaybackContextValue {
+  track: Track
+  ready: boolean
+  playing: boolean
+  current: number
+  duration: number
+  volume: number
+  muted: boolean
+  togglePlay: () => void
+  seek: (ratio: number) => void
+  changeVolume: (next: number) => void
+  toggleMute: () => void
+}
+
+const PlaybackContext = createContext<PlaybackContextValue | null>(null)
+
+export function usePlayback() {
+  const ctx = useContext(PlaybackContext)
+  if (!ctx) throw new Error('usePlayback must be used within PlaybackProvider')
+  return ctx
+}
+
+interface PlaybackProviderProps {
+  track: Track
+  onDuration: (trackId: string, durationSec: number) => void
+  children: ReactNode
+}
+
+/** Keeps the audio engine mounted while the track is active — UI can move freely. */
+export function PlaybackProvider({ track, onDuration, children }: PlaybackProviderProps) {
+  const mountRef = useRef<HTMLDivElement>(null)
+  const iframeRef = useRef<HTMLIFrameElement>(null)
+  const ytRef = useRef<YTPlayer | null>(null)
+  const scRef = useRef<SCWidget | null>(null)
+  const reportedRef = useRef<string | null>(null)
+  const tickRef = useRef<number | null>(null)
+  const autoPlayedRef = useRef(false)
+  const onDurationRef = useRef(onDuration)
+
+  const [ready, setReady] = useState(false)
+  const [playing, setPlaying] = useState(false)
+  const [current, setCurrent] = useState(0)
+  const [volume, setVolume] = useState(loadVolume)
+  const [muted, setMuted] = useState(false)
+  const volumeRef = useRef(volume)
+  const [duration, setDuration] = useState(
+    () => (track.durationSec && track.durationSec > 0 ? track.durationSec : 0),
+  )
+
+  useEffect(() => {
+    onDurationRef.current = onDuration
+  }, [onDuration])
+
+  useEffect(() => {
+    volumeRef.current = volume
+  }, [volume])
+
+  const applyVolume = useCallback(
+    (next: number, isMuted = false) => {
+      const level = isMuted ? 0 : Math.max(0, Math.min(100, Math.round(next)))
+      if (track.source === 'youtube') {
+        const player = ytRef.current
+        if (!player) return
+        player.setVolume(level)
+        if (isMuted || level === 0) player.mute()
+        else player.unMute()
+        return
+      }
+      scRef.current?.setVolume(level)
+    },
+    [track.source],
+  )
+
+  const stopTick = useCallback(() => {
+    if (tickRef.current != null) {
+      window.clearInterval(tickRef.current)
+      tickRef.current = null
+    }
+  }, [])
+
+  const startYtTick = useCallback(() => {
+    stopTick()
+    tickRef.current = window.setInterval(() => {
+      const player = ytRef.current
+      if (!player) return
+      setCurrent(player.getCurrentTime() || 0)
+      const d = player.getDuration() || 0
+      if (d > 0) setDuration(d)
+    }, 250)
+  }, [stopTick])
+
+  useEffect(() => {
+    let cancelled = false
+    autoPlayedRef.current = false
+    setReady(false)
+    setPlaying(false)
+    setCurrent(0)
+    setDuration(track.durationSec && track.durationSec > 0 ? track.durationSec : 0)
+
+    if (track.source === 'youtube') {
+      const videoId = extractYouTubeId(track.url)
+      const mountEl = mountRef.current
+      if (!videoId || !mountEl) return
+
+      void loadYouTubeApi().then(() => {
+        if (cancelled || !mountEl || !window.YT) return
+        mountEl.innerHTML = ''
+        const host = document.createElement('div')
+        mountEl.appendChild(host)
+        ytRef.current = new window.YT.Player(host, {
+          videoId,
+          width: 1,
+          height: 1,
+          playerVars: {
+            enablejsapi: 1,
+            controls: 0,
+            rel: 0,
+            modestbranding: 1,
+            playsinline: 1,
+            fs: 0,
+            disablekb: 1,
+          },
+          events: {
+            onReady: (e) => {
+              if (cancelled) return
+              const d = e.target.getDuration()
+              if (d > 0) {
+                setDuration(d)
+                if (reportedRef.current !== track.id) {
+                  reportedRef.current = track.id
+                  onDurationRef.current(track.id, d)
+                }
+              }
+              e.target.setVolume(volumeRef.current)
+              e.target.unMute()
+              setReady(true)
+            },
+            onStateChange: (e) => {
+              if (cancelled || !window.YT) return
+              const state = e.data
+              const d = e.target.getDuration()
+              if (d > 0) {
+                setDuration(d)
+                if (reportedRef.current !== track.id) {
+                  reportedRef.current = track.id
+                  onDurationRef.current(track.id, d)
+                }
+              }
+              if (state === window.YT.PlayerState.PLAYING) {
+                setPlaying(true)
+                startYtTick()
+              } else if (
+                state === window.YT.PlayerState.PAUSED ||
+                state === window.YT.PlayerState.ENDED
+              ) {
+                setPlaying(false)
+                stopTick()
+                setCurrent(e.target.getCurrentTime() || 0)
+                if (state === window.YT.PlayerState.ENDED) setCurrent(0)
+              }
+            },
+          },
+        })
+      })
+
+      return () => {
+        cancelled = true
+        stopTick()
+        ytRef.current?.destroy()
+        ytRef.current = null
+        mountEl.innerHTML = ''
+      }
+    }
+
+    const iframe = iframeRef.current
+    if (!iframe) return
+
+    void loadSoundCloudApi()
+      .then(() => {
+        if (cancelled || !window.SC || !iframeRef.current) return
+        const widget = window.SC.Widget(iframeRef.current)
+        scRef.current = widget
+        widget.bind(window.SC.Widget.Events.READY, () => {
+          if (cancelled) return
+          widget.setVolume(volumeRef.current)
+          widget.getDuration((ms) => {
+            if (cancelled) return
+            const sec = ms / 1000
+            if (sec > 0) {
+              setDuration(sec)
+              if (reportedRef.current !== track.id) {
+                reportedRef.current = track.id
+                onDurationRef.current(track.id, sec)
+              }
+            }
+          })
+          setReady(true)
+        })
+        widget.bind(window.SC.Widget.Events.PLAY, () => {
+          if (!cancelled) setPlaying(true)
+        })
+        widget.bind(window.SC.Widget.Events.PAUSE, () => {
+          if (!cancelled) setPlaying(false)
+        })
+        widget.bind(window.SC.Widget.Events.FINISH, () => {
+          if (!cancelled) {
+            setPlaying(false)
+            setCurrent(0)
+          }
+        })
+        widget.bind(window.SC.Widget.Events.PLAY_PROGRESS, (data) => {
+          if (cancelled || data?.currentPosition == null) return
+          setCurrent(data.currentPosition / 1000)
+        })
+      })
+      .catch(() => {
+        if (!cancelled) setReady(true)
+      })
+
+    return () => {
+      cancelled = true
+      scRef.current = null
+    }
+  }, [track.id, track.url, track.source, startYtTick, stopTick])
+
+  const play = useCallback(() => {
+    if (track.source === 'youtube') {
+      ytRef.current?.playVideo()
+      return
+    }
+    scRef.current?.play()
+  }, [track.source])
+
+  useEffect(() => {
+    if (!ready || autoPlayedRef.current) return
+    autoPlayedRef.current = true
+    play()
+  }, [ready, play])
+
+  const togglePlay = useCallback(() => {
+    if (!ready) return
+    if (track.source === 'youtube') {
+      const player = ytRef.current
+      if (!player || !window.YT) return
+      if (playing) player.pauseVideo()
+      else player.playVideo()
+      return
+    }
+    const widget = scRef.current
+    if (!widget) return
+    if (playing) widget.pause()
+    else widget.play()
+  }, [ready, playing, track.source])
+
+  const seek = useCallback(
+    (ratio: number) => {
+      if (!ready || duration <= 0) return
+      const next = Math.max(0, Math.min(duration, ratio * duration))
+      setCurrent(next)
+      if (track.source === 'youtube') {
+        ytRef.current?.seekTo(next, true)
+      } else {
+        scRef.current?.seekTo(next * 1000)
+      }
+    },
+    [ready, duration, track.source],
+  )
+
+  const changeVolume = useCallback(
+    (next: number) => {
+      const level = Math.max(0, Math.min(100, Math.round(next)))
+      setVolume(level)
+      saveVolume(level)
+      if (level > 0) setMuted(false)
+      applyVolume(level, level === 0)
+    },
+    [applyVolume],
+  )
+
+  const toggleMute = useCallback(() => {
+    setMuted((prev) => {
+      const nextMuted = !prev
+      applyVolume(volume, nextMuted)
+      return nextMuted
+    })
+  }, [applyVolume, volume])
+
+  useEffect(() => {
+    if (!ready) return
+    applyVolume(volume, muted)
+  }, [ready, volume, muted, applyVolume])
+
+  const value = useMemo<PlaybackContextValue>(
+    () => ({
+      track,
+      ready,
+      playing,
+      current,
+      duration,
+      volume,
+      muted,
+      togglePlay,
+      seek,
+      changeVolume,
+      toggleMute,
+    }),
+    [
+      track,
+      ready,
+      playing,
+      current,
+      duration,
+      volume,
+      muted,
+      togglePlay,
+      seek,
+      changeVolume,
+      toggleMute,
+    ],
+  )
+
+  return (
+    <PlaybackContext.Provider value={value}>
+      <div className="player-engine" aria-hidden="true">
+        <div ref={mountRef} className="yt-host" />
+        {track.source === 'soundcloud' && (
+          <iframe
+            ref={iframeRef}
+            title=""
+            tabIndex={-1}
+            allow="autoplay"
+            src={`https://w.soundcloud.com/player/?url=${encodeURIComponent(track.url)}&auto_play=false&hide_related=true&show_comments=false&show_user=false&show_reposts=false&show_teaser=false&visual=false&show_artwork=false`}
+          />
+        )}
+      </div>
+      {children}
+    </PlaybackContext.Provider>
+  )
+}
+
+/** Visual controls only — safe to mount/unmount without stopping audio. */
+export function PlayerControls() {
+  const {
+    track,
+    ready,
+    playing,
+    current,
+    duration,
+    volume,
+    muted,
+    togglePlay,
+    seek,
+    changeVolume,
+    toggleMute,
+  } = usePlayback()
+
+  const progress = duration > 0 ? Math.min(100, (current / duration) * 100) : 0
+  const volumeDisplay = muted ? 0 : volume
+
+  return (
+    <div className="inline-player" onClick={(e) => e.stopPropagation()}>
+      <div className="inline-player__head">
+        <span className="eyebrow">Now playing</span>
+        <span className="muted">{track.source}</span>
+      </div>
+
+      <div className="audio-player__row audio-player__row--controls">
+        <button
+          type="button"
+          className="btn primary audio-play"
+          onClick={togglePlay}
+          disabled={!ready}
+          aria-label={playing ? 'Pause' : 'Play'}
+        >
+          {playing ? 'Pause' : 'Play'}
+        </button>
+
+        <div className="audio-scrub">
+          <WaveformSeek
+            trackId={track.id}
+            progress={progress}
+            disabled={!ready || duration <= 0}
+            onSeek={seek}
+          />
+          <div className="audio-times">
+            <span>{formatDuration(current || null)}</span>
+            <span>{formatDuration(duration || track.durationSec)}</span>
+          </div>
+        </div>
+
+        <div className="volume-control">
+          <button
+            type="button"
+            className="btn ghost volume-mute"
+            onClick={toggleMute}
+            disabled={!ready}
+            aria-label={muted || volume === 0 ? 'Unmute' : 'Mute'}
+            title={muted || volume === 0 ? 'Unmute' : 'Mute'}
+          >
+            {muted || volume === 0 ? 'Muted' : 'Vol'}
+          </button>
+          <input
+            type="range"
+            className="volume-range"
+            min={0}
+            max={100}
+            step={1}
+            value={volumeDisplay}
+            disabled={!ready}
+            aria-label="Volume"
+            onChange={(e) => changeVolume(Number(e.target.value))}
+          />
+        </div>
+      </div>
+    </div>
+  )
+}

@@ -1,0 +1,324 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ensureGist, loadGist, parsePlaylistJson, saveGist } from '../lib/gist'
+import {
+  emptyPlaylist,
+  loadPlaylistCache,
+  loadSettings,
+  savePlaylistCache,
+  saveSettings,
+} from '../lib/storage'
+import type { GistSettings, PlaylistDocument, ToastMessage, Track } from '../types'
+import { detectSource, normalizeUrl } from '../lib/url'
+import { fetchOEmbed } from '../lib/oembed'
+
+function sortTracks(tracks: Track[]): Track[] {
+  return [...tracks].sort((a, b) => a.order - b.order)
+}
+
+function withOrders(tracks: Track[]): Track[] {
+  return tracks.map((t, i) => ({ ...t, order: i }))
+}
+
+function bumpDoc(tracks: Track[]): PlaylistDocument {
+  return {
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    tracks: withOrders(sortTracks(tracks)),
+  }
+}
+
+export function usePlaylistStore() {
+  const [settings, setSettingsState] = useState<GistSettings>(() => loadSettings())
+  const [doc, setDoc] = useState<PlaylistDocument>(() => loadPlaylistCache() ?? emptyPlaylist())
+  const [activeId, setActiveId] = useState<string | null>(null)
+  const [search, setSearch] = useState('')
+  const [syncing, setSyncing] = useState(false)
+  const [syncError, setSyncError] = useState<string | null>(null)
+  const [configured, setConfigured] = useState(() => Boolean(loadSettings().pat))
+  const [toasts, setToasts] = useState<ToastMessage[]>([])
+  const [settingsOpen, setSettingsOpen] = useState(false)
+
+  const saveTimer = useRef<number | null>(null)
+  const settingsRef = useRef(settings)
+  settingsRef.current = settings
+  const docRef = useRef(doc)
+  docRef.current = doc
+
+  const pushToast = useCallback((label: string, text: string) => {
+    const id = crypto.randomUUID()
+    setToasts((prev) => [...prev, { id, label, text }])
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id))
+    }, 2800)
+  }, [])
+
+  const persistLocal = useCallback((next: PlaylistDocument) => {
+    setDoc(next)
+    savePlaylistCache(next)
+  }, [])
+
+  const applySettings = useCallback((next: GistSettings) => {
+    setSettingsState(next)
+    saveSettings(next)
+    settingsRef.current = next
+    setConfigured(Boolean(next.pat.trim()))
+  }, [])
+
+  const scheduleSave = useCallback(
+    (next: PlaylistDocument) => {
+      persistLocal(next)
+      const s = settingsRef.current
+      if (!s.pat.trim()) return
+      if (saveTimer.current) window.clearTimeout(saveTimer.current)
+      saveTimer.current = window.setTimeout(async () => {
+        setSyncing(true)
+        setSyncError(null)
+        try {
+          const ensured = await ensureGist(settingsRef.current, next)
+          if (ensured.gistId !== settingsRef.current.gistId) {
+            applySettings(ensured)
+          }
+          await saveGist(ensured, next)
+          pushToast('Synced', 'Playlist saved to Gist')
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : 'Save failed'
+          setSyncError(msg)
+        } finally {
+          setSyncing(false)
+        }
+      }, 600)
+    },
+    [applySettings, persistLocal, pushToast],
+  )
+
+  const loadFromGist = useCallback(async () => {
+    const s = settingsRef.current
+    if (!s.pat.trim()) {
+      setConfigured(false)
+      setSyncError('Open Settings and add your GitHub personal access token.')
+      return
+    }
+    setSyncing(true)
+    setSyncError(null)
+    try {
+      const ensured = await ensureGist(s, docRef.current)
+      if (ensured.gistId !== s.gistId || ensured.filename !== s.filename) {
+        applySettings(ensured)
+        if (!s.gistId.trim()) {
+          pushToast('Connected', 'Created or found your qlmusic Gist')
+        }
+      }
+      const { doc: remote, filename } = await loadGist(ensured)
+      if (filename !== ensured.filename) {
+        applySettings({ ...ensured, filename })
+      }
+      persistLocal(remote)
+      setConfigured(true)
+      pushToast('Loaded', 'Playlist loaded from Gist')
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Load failed'
+      setSyncError(msg)
+    } finally {
+      setSyncing(false)
+    }
+  }, [applySettings, persistLocal, pushToast])
+
+  useEffect(() => {
+    if (settings.pat) {
+      void loadFromGist()
+    }
+    // only on mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const updateSettings = useCallback(
+    async (next: GistSettings, reload = true) => {
+      if (!next.pat.trim()) {
+        throw new Error('Personal access token is required')
+      }
+      applySettings({ ...next, pat: next.pat.trim(), gistId: next.gistId.trim() })
+      if (reload) {
+        await loadFromGist()
+      }
+    },
+    [applySettings, loadFromGist],
+  )
+
+  const filteredTracks = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    const tracks = sortTracks(doc.tracks)
+    if (!q) return tracks
+    return tracks.filter(
+      (t) =>
+        t.title.toLowerCase().includes(q) ||
+        t.artist.toLowerCase().includes(q) ||
+        t.url.toLowerCase().includes(q),
+    )
+  }, [doc.tracks, search])
+
+  const activeTrack = useMemo(
+    () => doc.tracks.find((t) => t.id === activeId) ?? null,
+    [doc.tracks, activeId],
+  )
+
+  const addTrack = useCallback(
+    async (input: { url: string; title?: string; artist?: string }) => {
+      const url = normalizeUrl(input.url)
+      const source = detectSource(url)
+      if (!source) throw new Error('Only YouTube and SoundCloud links are supported')
+
+      let title = input.title?.trim() || ''
+      let artist = input.artist?.trim() || ''
+      if (!title || !artist) {
+        const meta = await fetchOEmbed(url, source)
+        if (meta) {
+          if (!title) title = meta.title
+          if (!artist) artist = meta.artist
+        }
+      }
+      if (!title) title = 'Untitled'
+
+      const track: Track = {
+        id: crypto.randomUUID(),
+        title,
+        artist,
+        url,
+        durationSec: null,
+        source,
+        order: doc.tracks.length,
+      }
+      scheduleSave(bumpDoc([...doc.tracks, track]))
+      return track
+    },
+    [doc.tracks, scheduleSave],
+  )
+
+  const updateTrack = useCallback(
+    (id: string, patch: Partial<Omit<Track, 'id'>>) => {
+      const tracks = doc.tracks.map((t) => {
+        if (t.id !== id) return t
+        const next = { ...t, ...patch }
+        if (patch.url) {
+          const source = detectSource(patch.url)
+          if (!source) throw new Error('Only YouTube and SoundCloud links are supported')
+          next.url = normalizeUrl(patch.url)
+          next.source = source
+        }
+        return next
+      })
+      scheduleSave(bumpDoc(tracks))
+    },
+    [doc.tracks, scheduleSave],
+  )
+
+  const deleteTrack = useCallback(
+    (id: string) => {
+      const tracks = doc.tracks.filter((t) => t.id !== id)
+      if (activeId === id) setActiveId(null)
+      scheduleSave(bumpDoc(tracks))
+    },
+    [activeId, doc.tracks, scheduleSave],
+  )
+
+  const reorderTracks = useCallback(
+    (fromId: string, toId: string) => {
+      if (fromId === toId) return
+      const tracks = sortTracks(doc.tracks)
+      const fromIdx = tracks.findIndex((t) => t.id === fromId)
+      const toIdx = tracks.findIndex((t) => t.id === toId)
+      if (fromIdx < 0 || toIdx < 0) return
+      const [item] = tracks.splice(fromIdx, 1)
+      tracks.splice(toIdx, 0, item)
+      scheduleSave(bumpDoc(tracks))
+    },
+    [doc.tracks, scheduleSave],
+  )
+
+  const setDurationIfEmpty = useCallback((id: string, durationSec: number) => {
+    if (!Number.isFinite(durationSec) || durationSec <= 0) return
+    const current = docRef.current
+    const track = current.tracks.find((t) => t.id === id)
+    if (!track) return
+    if (track.durationSec != null && track.durationSec > 0) return
+    const tracks = current.tracks.map((t) =>
+      t.id === id ? { ...t, durationSec: Math.round(durationSec) } : t,
+    )
+    scheduleSave(bumpDoc(tracks))
+  }, [scheduleSave])
+
+  const exportJson = useCallback(() => {
+    const blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = settings.filename || 'qlmusic.json'
+    a.click()
+    URL.revokeObjectURL(url)
+  }, [doc, settings.filename])
+
+  const importJson = useCallback(
+    async (file: File) => {
+      const text = await file.text()
+      const next = parsePlaylistJson(text)
+      scheduleSave(next)
+      pushToast('Imported', 'Playlist imported from file')
+    },
+    [pushToast, scheduleSave],
+  )
+
+  const saveNow = useCallback(async () => {
+    const s = settingsRef.current
+    if (!s.pat.trim()) {
+      setSyncError('Add your GitHub personal access token in Settings')
+      setSettingsOpen(true)
+      return
+    }
+    setSyncing(true)
+    setSyncError(null)
+    try {
+      const ensured = await ensureGist(s, doc)
+      if (ensured.gistId !== s.gistId) {
+        applySettings(ensured)
+      }
+      await saveGist(ensured, doc)
+      pushToast('Synced', 'Playlist saved to Gist')
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Save failed'
+      setSyncError(msg)
+    } finally {
+      setSyncing(false)
+    }
+  }, [applySettings, doc, pushToast])
+
+  return {
+    settings,
+    doc,
+    tracks: filteredTracks,
+    allTracks: sortTracks(doc.tracks),
+    activeId,
+    setActiveId,
+    activeTrack,
+    search,
+    setSearch,
+    syncing,
+    syncError,
+    setSyncError,
+    configured,
+    toasts,
+    settingsOpen,
+    setSettingsOpen,
+    updateSettings,
+    loadFromGist,
+    saveNow,
+    addTrack,
+    updateTrack,
+    deleteTrack,
+    reorderTracks,
+    setDurationIfEmpty,
+    exportJson,
+    importJson,
+    pushToast,
+  }
+}
+
+export type PlaylistStore = ReturnType<typeof usePlaylistStore>

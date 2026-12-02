@@ -18,7 +18,7 @@ export default function App() {
   }
 
   return (
-    <div className="app">
+    <div className="app app--enter">
       <Toolbar
         syncing={store.syncing}
         onSync={() => void store.loadFromGist()}
@@ -55,7 +55,7 @@ export default function App() {
           hasLibraryTracks={store.allTracks.length > 0}
           onSelect={handleSelectTrack}
           onDelete={store.deleteTrack}
-          onReorder={store.reorderTracks}
+          onReorder={store.applyTrackOrder}
           onUpdate={store.updateTrack}
           onDuration={store.setDurationIfEmpty}
         />

@@ -1,8 +1,9 @@
-import { useMemo, useRef } from 'react'
+import { useMemo, useRef, type CSSProperties } from 'react'
 
 interface WaveformSeekProps {
   trackId: string
   progress: number
+  playing?: boolean
   disabled?: boolean
   onSeek: (ratio: number) => void
 }
@@ -39,7 +40,7 @@ function buildBars(trackId: string, count: number): number[] {
   return bars
 }
 
-export function WaveformSeek({ trackId, progress, disabled, onSeek }: WaveformSeekProps) {
+export function WaveformSeek({ trackId, progress, playing, disabled, onSeek }: WaveformSeekProps) {
   const rootRef = useRef<HTMLDivElement>(null)
   const dragging = useRef(false)
   const bars = useMemo(() => buildBars(trackId, 96), [trackId])
@@ -61,7 +62,7 @@ export function WaveformSeek({ trackId, progress, disabled, onSeek }: WaveformSe
   return (
     <div
       ref={rootRef}
-      className={`waveform${disabled ? ' is-disabled' : ''}`}
+      className={`waveform${disabled ? ' is-disabled' : ''}${playing ? ' is-playing' : ''}`}
       role="slider"
       tabIndex={disabled ? -1 : 0}
       aria-label="Seek"
@@ -110,7 +111,7 @@ export function WaveformSeek({ trackId, progress, disabled, onSeek }: WaveformSe
             <span
               key={i}
               className={`waveform__bar${played ? ' is-played' : ''}`}
-              style={{ height: `${h * 100}%` }}
+              style={{ height: `${h * 100}%`, '--b': i % 8 } as CSSProperties}
             />
           )
         })}

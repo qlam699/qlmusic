@@ -71,6 +71,7 @@ interface SCWidget {
 }
 
 const VOLUME_KEY = 'qlmusic.volume'
+const REPEAT_KEY = 'qlmusic.repeat'
 
 function loadVolume(): number {
   try {
@@ -86,6 +87,18 @@ function loadVolume(): number {
 
 function saveVolume(volume: number) {
   localStorage.setItem(VOLUME_KEY, String(volume))
+}
+
+function loadRepeat(): boolean {
+  try {
+    return localStorage.getItem(REPEAT_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function saveRepeat(repeat: boolean) {
+  localStorage.setItem(REPEAT_KEY, repeat ? '1' : '0')
 }
 
 function loadYouTubeApi(): Promise<void> {
@@ -131,10 +144,12 @@ interface PlaybackContextValue {
   duration: number
   volume: number
   muted: boolean
+  repeat: boolean
   togglePlay: () => void
   seek: (ratio: number) => void
   changeVolume: (next: number) => void
   toggleMute: () => void
+  toggleRepeat: () => void
 }
 
 const PlaybackContext = createContext<PlaybackContextValue | null>(null)
@@ -167,7 +182,9 @@ export function PlaybackProvider({ track, onDuration, children }: PlaybackProvid
   const [current, setCurrent] = useState(0)
   const [volume, setVolume] = useState(loadVolume)
   const [muted, setMuted] = useState(false)
+  const [repeat, setRepeat] = useState(loadRepeat)
   const volumeRef = useRef(volume)
+  const repeatRef = useRef(repeat)
   const [duration, setDuration] = useState(
     () => (track.durationSec && track.durationSec > 0 ? track.durationSec : 0),
   )
@@ -179,6 +196,10 @@ export function PlaybackProvider({ track, onDuration, children }: PlaybackProvid
   useEffect(() => {
     volumeRef.current = volume
   }, [volume])
+
+  useEffect(() => {
+    repeatRef.current = repeat
+  }, [repeat])
 
   const applyVolume = useCallback(
     (next: number, isMuted = false) => {
@@ -274,14 +295,19 @@ export function PlaybackProvider({ track, onDuration, children }: PlaybackProvid
               if (state === window.YT.PlayerState.PLAYING) {
                 setPlaying(true)
                 startYtTick()
-              } else if (
-                state === window.YT.PlayerState.PAUSED ||
-                state === window.YT.PlayerState.ENDED
-              ) {
+              } else if (state === window.YT.PlayerState.PAUSED) {
                 setPlaying(false)
                 stopTick()
                 setCurrent(e.target.getCurrentTime() || 0)
-                if (state === window.YT.PlayerState.ENDED) setCurrent(0)
+              } else if (state === window.YT.PlayerState.ENDED) {
+                stopTick()
+                setCurrent(0)
+                if (repeatRef.current) {
+                  e.target.seekTo(0, true)
+                  e.target.playVideo()
+                  return
+                }
+                setPlaying(false)
               }
             },
           },
@@ -328,10 +354,14 @@ export function PlaybackProvider({ track, onDuration, children }: PlaybackProvid
           if (!cancelled) setPlaying(false)
         })
         widget.bind(window.SC.Widget.Events.FINISH, () => {
-          if (!cancelled) {
-            setPlaying(false)
-            setCurrent(0)
+          if (cancelled) return
+          setCurrent(0)
+          if (repeatRef.current) {
+            widget.seekTo(0)
+            widget.play()
+            return
           }
+          setPlaying(false)
         })
         widget.bind(window.SC.Widget.Events.PLAY_PROGRESS, (data) => {
           if (cancelled || data?.currentPosition == null) return
@@ -410,6 +440,14 @@ export function PlaybackProvider({ track, onDuration, children }: PlaybackProvid
     })
   }, [applyVolume, volume])
 
+  const toggleRepeat = useCallback(() => {
+    setRepeat((prev) => {
+      const next = !prev
+      saveRepeat(next)
+      return next
+    })
+  }, [])
+
   useEffect(() => {
     if (!ready) return
     applyVolume(volume, muted)
@@ -424,10 +462,12 @@ export function PlaybackProvider({ track, onDuration, children }: PlaybackProvid
       duration,
       volume,
       muted,
+      repeat,
       togglePlay,
       seek,
       changeVolume,
       toggleMute,
+      toggleRepeat,
     }),
     [
       track,
@@ -437,10 +477,12 @@ export function PlaybackProvider({ track, onDuration, children }: PlaybackProvid
       duration,
       volume,
       muted,
+      repeat,
       togglePlay,
       seek,
       changeVolume,
       toggleMute,
+      toggleRepeat,
     ],
   )
 
@@ -473,10 +515,12 @@ export function PlayerControls() {
     duration,
     volume,
     muted,
+    repeat,
     togglePlay,
     seek,
     changeVolume,
     toggleMute,
+    toggleRepeat,
   } = usePlayback()
 
   const progress = duration > 0 ? Math.min(100, (current / duration) * 100) : 0
@@ -500,10 +544,22 @@ export function PlayerControls() {
           {playing ? 'Pause' : 'Play'}
         </button>
 
+        <button
+          type="button"
+          className={`btn ghost audio-repeat${repeat ? ' active' : ''}`}
+          onClick={toggleRepeat}
+          aria-pressed={repeat}
+          aria-label={repeat ? 'Disable repeat' : 'Repeat this track'}
+          title={repeat ? 'Repeat on — track will loop' : 'Repeat off'}
+        >
+          Repeat
+        </button>
+
         <div className="audio-scrub">
           <WaveformSeek
             trackId={track.id}
             progress={progress}
+            playing={playing}
             disabled={!ready || duration <= 0}
             onSeek={seek}
           />

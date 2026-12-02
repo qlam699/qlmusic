@@ -220,18 +220,28 @@ export function usePlaylistStore() {
     [activeId, doc.tracks, scheduleSave],
   )
 
-  const reorderTracks = useCallback(
-    (fromId: string, toId: string) => {
-      if (fromId === toId) return
-      const tracks = sortTracks(doc.tracks)
-      const fromIdx = tracks.findIndex((t) => t.id === fromId)
-      const toIdx = tracks.findIndex((t) => t.id === toId)
-      if (fromIdx < 0 || toIdx < 0) return
-      const [item] = tracks.splice(fromIdx, 1)
-      tracks.splice(toIdx, 0, item)
-      scheduleSave(bumpDoc(tracks))
+  const applyTrackOrder = useCallback(
+    (orderedIds: string[]) => {
+      if (orderedIds.length < 2) return
+      const current = sortTracks(docRef.current.tracks)
+      const wanted = new Set(orderedIds)
+      const slots: number[] = []
+      current.forEach((t, i) => {
+        if (wanted.has(t.id)) slots.push(i)
+      })
+      if (slots.length !== orderedIds.length) return
+      const byId = new Map(current.map((t) => [t.id, t]))
+      const next = current.slice()
+      for (let i = 0; i < orderedIds.length; i++) {
+        const track = byId.get(orderedIds[i])
+        if (!track) return
+        next[slots[i]] = track
+      }
+      if (next.every((t, i) => t.id === current[i].id)) return
+      // Stamp order before save — bumpDoc sorts by the existing order field.
+      scheduleSave(bumpDoc(next.map((t, i) => ({ ...t, order: i }))))
     },
-    [doc.tracks, scheduleSave],
+    [scheduleSave],
   )
 
   const setDurationIfEmpty = useCallback((id: string, durationSec: number) => {
@@ -313,7 +323,7 @@ export function usePlaylistStore() {
     addTrack,
     updateTrack,
     deleteTrack,
-    reorderTracks,
+    applyTrackOrder,
     setDurationIfEmpty,
     exportJson,
     importJson,

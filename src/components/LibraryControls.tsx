@@ -65,7 +65,7 @@ export function LibraryControls({
   }
 
   return (
-    <section className="panel library-controls">
+    <section className="panel panel--enter library-controls">
       <form onSubmit={handleSubmit} className="library-controls__row">
         <div className="field library-controls__search">
           <label htmlFor="search">Search (<span className="muted library-controls__count" title={`${matchCount} tracks`}>

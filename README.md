@@ -4,6 +4,56 @@ Client-only playlist app (YouTube / SoundCloud) synced via GitHub Gist.
 
 Link: https://qlam699.github.io/qlmusic/
 
+## Features
+
+### Music playback
+- Play music from YouTube and SoundCloud links.
+- **Play All**: Play every track sequentially, from first to last, following the web playlist order.
+- **Play Category**: Play tracks belonging to a selected category.
+- Automatically advance to the next track when the current track finishes.
+- Play, pause, seek, adjust volume, and mute audio.
+- Repeat the current track.
+- Display playback progress and track duration.
+- Keep playback active while navigating the track list.
+- Support YouTube videos, playlists, and Mix/Radio links.
+
+### Playlist management
+- Add tracks using YouTube or SoundCloud URLs.
+- Automatically fetch track titles and artist information when available.
+- Edit track titles, artists, categories, and URLs.
+- Delete tracks from the playlist.
+- Reorder tracks using drag and drop.
+- Organize tracks into categories.
+- Search tracks by title, artist, category, or URL.
+- Filter tracks by category.
+- Paginate large playlists.
+- Automatically detect track duration during playback.
+
+### Cloud synchronization
+- Store playlists in GitHub Gist.
+- Automatically create or reuse a playlist Gist.
+- Save playlist changes to GitHub Gist.
+- Reload playlists from GitHub Gist.
+- Cache playlist data locally.
+- Configure GitHub personal access token and Gist filename.
+- Export playlists to JSON.
+- Import playlists from JSON.
+
+### User interface
+- Responsive web interface.
+- Inline audio player beneath the selected track.
+- Playback controls with waveform seeking.
+- Display the current track's position in the playback queue.
+- Automatically scroll to the active track.
+- Display notifications and synchronization errors.
+- Remember volume and repeat preferences locally.
+
+### Deployment
+- Built with React, TypeScript, and Vite.
+- Client-side application without a dedicated backend.
+- Automated GitHub Pages deployment using GitHub Actions.
+- Browser-based settings stored in localStorage.
+
 ## Develop
 
 ```bash

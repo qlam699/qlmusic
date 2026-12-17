@@ -1,15 +1,18 @@
 import { useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { Track } from '../types'
 
 interface EditTrackModalProps {
   track: Track
+  categories: string[]
   onClose: () => void
   onSave: (patch: Partial<Omit<Track, 'id'>>) => void
 }
 
-export function EditTrackModal({ track, onClose, onSave }: EditTrackModalProps) {
+export function EditTrackModal({ track, categories, onClose, onSave }: EditTrackModalProps) {
   const [title, setTitle] = useState(track.title)
   const [artist, setArtist] = useState(track.artist)
+  const [category, setCategory] = useState(track.category ?? '')
   const [url, setUrl] = useState(track.url)
   const [error, setError] = useState<string | null>(null)
 
@@ -19,6 +22,7 @@ export function EditTrackModal({ track, onClose, onSave }: EditTrackModalProps) 
       onSave({
         title: title.trim() || 'Untitled',
         artist: artist.trim(),
+        category: category.trim(),
         url: url.trim(),
       })
       onClose()
@@ -27,7 +31,7 @@ export function EditTrackModal({ track, onClose, onSave }: EditTrackModalProps) 
     }
   }
 
-  return (
+  return createPortal(
     <div className="modal-backdrop" role="presentation" onClick={onClose}>
       <div
         className="modal"
@@ -47,6 +51,21 @@ export function EditTrackModal({ track, onClose, onSave }: EditTrackModalProps) 
             <label htmlFor="edit-artist">Artist</label>
             <input id="edit-artist" value={artist} onChange={(e) => setArtist(e.target.value)} />
           </div>
+          <div className="field">
+            <label htmlFor="edit-category">Category</label>
+            <input
+              id="edit-category"
+              list="edit-category-options"
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              placeholder="e.g. Chill"
+            />
+            <datalist id="edit-category-options">
+              {categories.map((c) => (
+                <option key={c} value={c} />
+              ))}
+            </datalist>
+          </div>
           <div className="field" style={{ gridColumn: '1 / -1' }}>
             <label htmlFor="edit-url">URL</label>
             <input id="edit-url" value={url} onChange={(e) => setUrl(e.target.value)} />
@@ -63,6 +82,7 @@ export function EditTrackModal({ track, onClose, onSave }: EditTrackModalProps) 
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }

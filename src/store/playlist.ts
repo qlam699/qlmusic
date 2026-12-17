@@ -8,7 +8,7 @@ import {
   saveSettings,
 } from '../lib/storage'
 import type { GistSettings, PlaylistDocument, ToastMessage, Track } from '../types'
-import { detectSource, normalizeUrl } from '../lib/url'
+import { detectSource, extractYouTubeId, extractYouTubePlaylistId, normalizeUrl } from '../lib/url'
 import { fetchOEmbed } from '../lib/oembed'
 
 function sortTracks(tracks: Track[]): Track[] {
@@ -31,7 +31,9 @@ export function usePlaylistStore() {
   const [settings, setSettingsState] = useState<GistSettings>(() => loadSettings())
   const [doc, setDoc] = useState<PlaylistDocument>(() => loadPlaylistCache() ?? emptyPlaylist())
   const [activeId, setActiveId] = useState<string | null>(null)
+  const [queueIds, setQueueIds] = useState<string[] | null>(null)
   const [search, setSearch] = useState('')
+  const [categoryFilter, setCategoryFilter] = useState('')
   const [syncing, setSyncing] = useState(false)
   const [syncError, setSyncError] = useState<string | null>(null)
   const [configured, setConfigured] = useState(() => Boolean(loadSettings().pat))
@@ -144,31 +146,91 @@ export function usePlaylistStore() {
     [applySettings, loadFromGist],
   )
 
+  const categories = useMemo(() => {
+    const set = new Set<string>()
+    for (const t of doc.tracks) {
+      const c = (t.category ?? '').trim()
+      if (c) set.add(c)
+    }
+    return [...set].sort((a, b) => a.localeCompare(b))
+  }, [doc.tracks])
+
   const filteredTracks = useMemo(() => {
     const q = search.trim().toLowerCase()
-    const tracks = sortTracks(doc.tracks)
+    const cat = categoryFilter.trim().toLowerCase()
+    let tracks = sortTracks(doc.tracks)
+    if (cat) {
+      tracks = tracks.filter((t) => (t.category ?? '').trim().toLowerCase() === cat)
+    }
     if (!q) return tracks
     return tracks.filter(
       (t) =>
         t.title.toLowerCase().includes(q) ||
         t.artist.toLowerCase().includes(q) ||
+        (t.category ?? '').toLowerCase().includes(q) ||
         t.url.toLowerCase().includes(q),
     )
-  }, [doc.tracks, search])
+  }, [doc.tracks, search, categoryFilter])
 
   const activeTrack = useMemo(
     () => doc.tracks.find((t) => t.id === activeId) ?? null,
     [doc.tracks, activeId],
   )
 
+  const queuePosition = useMemo(() => {
+    if (!queueIds || !activeId) return null
+    const index = queueIds.indexOf(activeId)
+    if (index < 0) return null
+    return { index, total: queueIds.length }
+  }, [queueIds, activeId])
+
+  const selectTrack = useCallback((id: string | null) => {
+    setQueueIds(null)
+    setActiveId(id)
+  }, [])
+
+  const playQueue = useCallback((ids: string[]) => {
+    if (ids.length === 0) return
+    setQueueIds(ids)
+    setActiveId(ids[0])
+  }, [])
+
+  const playAll = useCallback(() => {
+    playQueue(sortTracks(doc.tracks).map((t) => t.id))
+  }, [doc.tracks, playQueue])
+
+  const playCategory = useCallback(
+    (category: string) => {
+      const cat = category.trim().toLowerCase()
+      const ids = sortTracks(doc.tracks)
+        .filter((t) => (t.category ?? '').trim().toLowerCase() === cat)
+        .map((t) => t.id)
+      playQueue(ids)
+    },
+    [doc.tracks, playQueue],
+  )
+
+  const playNextInQueue = useCallback(() => {
+    if (!queueIds || !activeId) return
+    const index = queueIds.indexOf(activeId)
+    if (index < 0) return
+    const nextId = queueIds[index + 1]
+    if (!nextId) {
+      setQueueIds(null)
+      return
+    }
+    setActiveId(nextId)
+  }, [queueIds, activeId])
+
   const addTrack = useCallback(
-    async (input: { url: string; title?: string; artist?: string }) => {
+    async (input: { url: string; title?: string; artist?: string; category?: string }) => {
       const url = normalizeUrl(input.url)
       const source = detectSource(url)
       if (!source) throw new Error('Only YouTube and SoundCloud links are supported')
 
       let title = input.title?.trim() || ''
       let artist = input.artist?.trim() || ''
+      const category = input.category?.trim() || ''
       if (!title || !artist) {
         const meta = await fetchOEmbed(url, source)
         if (meta) {
@@ -176,12 +238,16 @@ export function usePlaylistStore() {
           if (!artist) artist = meta.artist
         }
       }
-      if (!title) title = 'Untitled'
+      if (!title) {
+        const playlistId = source === 'youtube' ? extractYouTubePlaylistId(url) : null
+        title = playlistId ? 'YouTube mix' : 'Untitled'
+      }
 
       const track: Track = {
         id: crypto.randomUUID(),
         title,
         artist,
+        category,
         url,
         durationSec: null,
         source,
@@ -198,6 +264,7 @@ export function usePlaylistStore() {
       const tracks = doc.tracks.map((t) => {
         if (t.id !== id) return t
         const next = { ...t, ...patch }
+        if (patch.category != null) next.category = patch.category.trim()
         if (patch.url) {
           const source = detectSource(patch.url)
           if (!source) throw new Error('Only YouTube and SoundCloud links are supported')
@@ -215,6 +282,11 @@ export function usePlaylistStore() {
     (id: string) => {
       const tracks = doc.tracks.filter((t) => t.id !== id)
       if (activeId === id) setActiveId(null)
+      setQueueIds((prev) => {
+        if (!prev) return prev
+        const next = prev.filter((qid) => qid !== id)
+        return next.length ? next : null
+      })
       scheduleSave(bumpDoc(tracks))
     },
     [activeId, doc.tracks, scheduleSave],
@@ -240,6 +312,29 @@ export function usePlaylistStore() {
       if (next.every((t, i) => t.id === current[i].id)) return
       // Stamp order before save — bumpDoc sorts by the existing order field.
       scheduleSave(bumpDoc(next.map((t, i) => ({ ...t, order: i }))))
+    },
+    [scheduleSave],
+  )
+
+  const setPlaybackMeta = useCallback(
+    (id: string, meta: { title?: string; artist?: string; videoId?: string }) => {
+      const current = docRef.current
+      const track = current.tracks.find((t) => t.id === id)
+      if (!track) return
+      const linkedId = track.source === 'youtube' ? extractYouTubeId(track.url) : null
+      const playingDifferent = Boolean(meta.videoId && linkedId && meta.videoId !== linkedId)
+      const placeholders = new Set(['', 'Untitled', 'YouTube mix', 'YouTube playlist'])
+      const title = meta.title?.trim() || ''
+      const artist = meta.artist?.trim() || ''
+      const nextTitle =
+        title && (playingDifferent || placeholders.has(track.title)) ? title : track.title
+      const nextArtist =
+        artist && (playingDifferent || !track.artist.trim()) ? artist : track.artist
+      if (nextTitle === track.title && nextArtist === track.artist) return
+      const tracks = current.tracks.map((t) =>
+        t.id === id ? { ...t, title: nextTitle, artist: nextArtist } : t,
+      )
+      scheduleSave(bumpDoc(tracks))
     },
     [scheduleSave],
   )
@@ -305,11 +400,20 @@ export function usePlaylistStore() {
     doc,
     tracks: filteredTracks,
     allTracks: sortTracks(doc.tracks),
+    categories,
     activeId,
     setActiveId,
+    selectTrack,
     activeTrack,
+    queueIds,
+    queuePosition,
+    playAll,
+    playCategory,
+    playNextInQueue,
     search,
     setSearch,
+    categoryFilter,
+    setCategoryFilter,
     syncing,
     syncError,
     setSyncError,
@@ -325,6 +429,7 @@ export function usePlaylistStore() {
     deleteTrack,
     applyTrackOrder,
     setDurationIfEmpty,
+    setPlaybackMeta,
     exportJson,
     importJson,
     pushToast,

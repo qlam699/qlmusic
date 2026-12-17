@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from 'react'
 import type { Track } from '../types'
-import { extractYouTubeId, formatDuration } from '../lib/url'
+import { extractYouTubeId, extractYouTubePlaylistId, formatDuration } from '../lib/url'
 import { WaveformSeek } from './WaveformSeek'
 
 declare global {
@@ -18,13 +18,14 @@ declare global {
       Player: new (
         el: HTMLElement | string,
         opts: {
-          videoId: string
+          videoId?: string
           width?: number | string
           height?: number | string
           playerVars?: Record<string, number | string>
           events?: {
             onReady?: (e: { target: YTPlayer }) => void
             onStateChange?: (e: { data: number; target: YTPlayer }) => void
+            onError?: (e: { data: number; target: YTPlayer }) => void
           }
         },
       ) => YTPlayer
@@ -58,6 +59,9 @@ interface YTPlayer {
   mute: () => void
   unMute: () => void
   isMuted: () => boolean
+  getVideoData: () => { video_id?: string; title?: string; author?: string }
+  nextVideo: () => void
+  loadPlaylist: (opts: { list: string; listType?: string; index?: number }) => void
 }
 
 interface SCWidget {
@@ -145,6 +149,7 @@ interface PlaybackContextValue {
   volume: number
   muted: boolean
   repeat: boolean
+  playbackError: string | null
   togglePlay: () => void
   seek: (ratio: number) => void
   changeVolume: (next: number) => void
@@ -163,11 +168,13 @@ export function usePlayback() {
 interface PlaybackProviderProps {
   track: Track
   onDuration: (trackId: string, durationSec: number) => void
+  onMetadata?: (trackId: string, meta: { title?: string; artist?: string; videoId?: string }) => void
+  onEnded?: () => void
   children: ReactNode
 }
 
 /** Keeps the audio engine mounted while the track is active — UI can move freely. */
-export function PlaybackProvider({ track, onDuration, children }: PlaybackProviderProps) {
+export function PlaybackProvider({ track, onDuration, onMetadata, onEnded, children }: PlaybackProviderProps) {
   const mountRef = useRef<HTMLDivElement>(null)
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const ytRef = useRef<YTPlayer | null>(null)
@@ -176,6 +183,8 @@ export function PlaybackProvider({ track, onDuration, children }: PlaybackProvid
   const tickRef = useRef<number | null>(null)
   const autoPlayedRef = useRef(false)
   const onDurationRef = useRef(onDuration)
+  const onMetadataRef = useRef(onMetadata)
+  const onEndedRef = useRef(onEnded)
 
   const [ready, setReady] = useState(false)
   const [playing, setPlaying] = useState(false)
@@ -183,6 +192,7 @@ export function PlaybackProvider({ track, onDuration, children }: PlaybackProvid
   const [volume, setVolume] = useState(loadVolume)
   const [muted, setMuted] = useState(false)
   const [repeat, setRepeat] = useState(loadRepeat)
+  const [playbackError, setPlaybackError] = useState<string | null>(null)
   const volumeRef = useRef(volume)
   const repeatRef = useRef(repeat)
   const [duration, setDuration] = useState(
@@ -192,6 +202,14 @@ export function PlaybackProvider({ track, onDuration, children }: PlaybackProvid
   useEffect(() => {
     onDurationRef.current = onDuration
   }, [onDuration])
+
+  useEffect(() => {
+    onMetadataRef.current = onMetadata
+  }, [onMetadata])
+
+  useEffect(() => {
+    onEndedRef.current = onEnded
+  }, [onEnded])
 
   useEffect(() => {
     volumeRef.current = volume
@@ -240,32 +258,56 @@ export function PlaybackProvider({ track, onDuration, children }: PlaybackProvid
     autoPlayedRef.current = false
     setReady(false)
     setPlaying(false)
+    setPlaybackError(null)
     setCurrent(0)
     setDuration(track.durationSec && track.durationSec > 0 ? track.durationSec : 0)
 
     if (track.source === 'youtube') {
       const videoId = extractYouTubeId(track.url)
+      const playlistId = extractYouTubePlaylistId(track.url)
       const mountEl = mountRef.current
-      if (!videoId || !mountEl) return
+      if ((!videoId && !playlistId) || !mountEl) return
 
       void loadYouTubeApi().then(() => {
         if (cancelled || !mountEl || !window.YT) return
         mountEl.innerHTML = ''
         const host = document.createElement('div')
         mountEl.appendChild(host)
+        let recoveries = 0
+        const playerVars: Record<string, number | string> = {
+          enablejsapi: 1,
+          controls: 0,
+          rel: 0,
+          modestbranding: 1,
+          playsinline: 1,
+          fs: 0,
+          disablekb: 1,
+        }
+        // Play individual videos independently of YouTube's suggested playlist.
+        // Playlist-only links still need their embedded list to play.
+        if (playlistId && !videoId) {
+          playerVars.list = playlistId
+          playerVars.listType = 'playlist'
+        }
+        const notePlayingVideo = (player: YTPlayer) => {
+          try {
+            const data = player.getVideoData()
+            const title = data?.title?.trim()
+            if (!title) return
+            onMetadataRef.current?.(track.id, {
+              title,
+              artist: data.author?.trim() || '',
+              videoId: data.video_id,
+            })
+          } catch {
+            // Player may not expose video data until playback actually starts.
+          }
+        }
         ytRef.current = new window.YT.Player(host, {
-          videoId,
+          ...(videoId ? { videoId } : {}),
           width: 1,
           height: 1,
-          playerVars: {
-            enablejsapi: 1,
-            controls: 0,
-            rel: 0,
-            modestbranding: 1,
-            playsinline: 1,
-            fs: 0,
-            disablekb: 1,
-          },
+          playerVars,
           events: {
             onReady: (e) => {
               if (cancelled) return
@@ -280,6 +322,31 @@ export function PlaybackProvider({ track, onDuration, children }: PlaybackProvid
               e.target.setVolume(volumeRef.current)
               e.target.unMute()
               setReady(true)
+              setPlaybackError(null)
+            },
+            onError: (e) => {
+              if (cancelled) return
+              const blocked = e.data === 100 || e.data === 101 || e.data === 150 || e.data === 153
+              // Seed videos on Mix/Radio links are often embed-blocked. nextVideo() is a
+              // no-op until a playlist is loaded, so jump via loadPlaylist from index 1+.
+              if (playlistId && blocked && recoveries < 5) {
+                recoveries += 1
+                setPlaybackError(null)
+                e.target.loadPlaylist({
+                  list: playlistId,
+                  listType: 'playlist',
+                  index: recoveries,
+                })
+                e.target.playVideo()
+                return
+              }
+              setPlaying(false)
+              setReady(true)
+              setPlaybackError(
+                playlistId
+                  ? 'This mix can’t be played here'
+                  : 'This video can’t be played here',
+              )
             },
             onStateChange: (e) => {
               if (cancelled || !window.YT) return
@@ -294,7 +361,9 @@ export function PlaybackProvider({ track, onDuration, children }: PlaybackProvid
               }
               if (state === window.YT.PlayerState.PLAYING) {
                 setPlaying(true)
+                setPlaybackError(null)
                 startYtTick()
+                notePlayingVideo(e.target)
               } else if (state === window.YT.PlayerState.PAUSED) {
                 setPlaying(false)
                 stopTick()
@@ -308,6 +377,7 @@ export function PlaybackProvider({ track, onDuration, children }: PlaybackProvid
                   return
                 }
                 setPlaying(false)
+                onEndedRef.current?.()
               }
             },
           },
@@ -362,6 +432,7 @@ export function PlaybackProvider({ track, onDuration, children }: PlaybackProvid
             return
           }
           setPlaying(false)
+          onEndedRef.current?.()
         })
         widget.bind(window.SC.Widget.Events.PLAY_PROGRESS, (data) => {
           if (cancelled || data?.currentPosition == null) return
@@ -463,6 +534,7 @@ export function PlaybackProvider({ track, onDuration, children }: PlaybackProvid
       volume,
       muted,
       repeat,
+      playbackError,
       togglePlay,
       seek,
       changeVolume,
@@ -478,6 +550,7 @@ export function PlaybackProvider({ track, onDuration, children }: PlaybackProvid
       volume,
       muted,
       repeat,
+      playbackError,
       togglePlay,
       seek,
       changeVolume,
@@ -516,6 +589,7 @@ export function PlayerControls() {
     volume,
     muted,
     repeat,
+    playbackError,
     togglePlay,
     seek,
     changeVolume,
@@ -532,6 +606,7 @@ export function PlayerControls() {
         <span className="eyebrow">Now playing</span>
         <span className="muted">{track.source}</span>
       </div>
+      {playbackError && <p className="inline-error">{playbackError}</p>}
 
       <div className="audio-player__row audio-player__row--controls">
         <button

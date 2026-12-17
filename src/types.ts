@@ -4,6 +4,7 @@ export interface Track {
   id: string
   title: string
   artist: string
+  category: string
   url: string
   durationSec: number | null
   source: TrackSource

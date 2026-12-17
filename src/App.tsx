@@ -11,10 +11,10 @@ export default function App() {
   function handleSelectTrack(id: string) {
     // Toggle: click again to close player under the row
     if (store.activeId === id) {
-      store.setActiveId(null)
+      store.selectTrack(null)
       return
     }
-    store.setActiveId(id)
+    store.selectTrack(id)
   }
 
   return (
@@ -45,19 +45,29 @@ export default function App() {
         <LibraryControls
           search={store.search}
           onSearchChange={store.setSearch}
+          categoryFilter={store.categoryFilter}
+          onCategoryFilterChange={store.setCategoryFilter}
+          categories={store.categories}
           matchCount={store.tracks.length}
           onAdd={store.addTrack}
         />
         <TrackTable
           tracks={store.tracks}
           search={store.search}
+          categories={store.categories}
+          categoryFilter={store.categoryFilter}
           activeTrack={store.activeTrack}
+          queuePosition={store.queuePosition}
           hasLibraryTracks={store.allTracks.length > 0}
           onSelect={handleSelectTrack}
           onDelete={store.deleteTrack}
           onReorder={store.applyTrackOrder}
           onUpdate={store.updateTrack}
           onDuration={store.setDurationIfEmpty}
+          onMetadata={store.setPlaybackMeta}
+          onEnded={store.playNextInQueue}
+          onPlayAll={store.playAll}
+          onPlayCategory={store.playCategory}
         />
       </div>
 

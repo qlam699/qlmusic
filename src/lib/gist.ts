@@ -40,16 +40,20 @@ export function parsePlaylistJson(content: string): PlaylistDocument {
   return {
     version: 1,
     updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : new Date().toISOString(),
-    tracks: tracks.map((t, i) => ({
-      id: String(t.id || crypto.randomUUID()),
-      title: String(t.title || 'Untitled'),
-      artist: String(t.artist || ''),
-      url: String(t.url || ''),
-      durationSec:
-        t.durationSec == null || t.durationSec === 0 ? null : Number(t.durationSec),
-      source: t.source === 'soundcloud' ? 'soundcloud' : 'youtube',
-      order: typeof t.order === 'number' ? t.order : i,
-    })),
+    tracks: tracks.map((raw, i) => {
+      const t = raw as Partial<PlaylistDocument['tracks'][number]> & Record<string, unknown>
+      return {
+        id: String(t.id || crypto.randomUUID()),
+        title: String(t.title || 'Untitled'),
+        artist: String(t.artist || ''),
+        category: String(t.category || '').trim(),
+        url: String(t.url || ''),
+        durationSec:
+          t.durationSec == null || t.durationSec === 0 ? null : Number(t.durationSec),
+        source: t.source === 'soundcloud' ? 'soundcloud' : 'youtube',
+        order: typeof t.order === 'number' ? t.order : i,
+      }
+    }),
   }
 }
 

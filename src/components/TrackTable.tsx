@@ -14,16 +14,23 @@ import { PlaybackProvider, PlayerControls } from './Player'
 interface TrackTableProps {
   tracks: Track[]
   search: string
+  categories: string[]
+  categoryFilter: string
   activeTrack: Track | null
+  queuePosition: { index: number; total: number } | null
   hasLibraryTracks: boolean
   onSelect: (id: string) => void
   onDelete: (id: string) => void
   onReorder: (orderedIds: string[]) => void
   onUpdate: (id: string, patch: Partial<Omit<Track, 'id'>>) => void
   onDuration: (trackId: string, durationSec: number) => void
+  onMetadata?: (trackId: string, meta: { title?: string; artist?: string; videoId?: string }) => void
+  onEnded?: () => void
+  onPlayAll: () => void
+  onPlayCategory: (category: string) => void
 }
 
-const COL_COUNT = 7
+const COL_COUNT = 8
 const PAGE_SIZE = 30
 
 function sameIds(a: string[], b: string[]) {
@@ -33,13 +40,20 @@ function sameIds(a: string[], b: string[]) {
 export function TrackTable({
   tracks,
   search,
+  categories,
+  categoryFilter,
   activeTrack,
+  queuePosition,
   hasLibraryTracks,
   onSelect,
   onDelete,
   onReorder,
   onUpdate,
   onDuration,
+  onMetadata,
+  onEnded,
+  onPlayAll,
+  onPlayCategory,
 }: TrackTableProps) {
   const [dragId, setDragId] = useState<string | null>(null)
   const [previewIds, setPreviewIds] = useState<string[] | null>(null)
@@ -242,7 +256,7 @@ export function TrackTable({
 
   if (!hasLibraryTracks) {
     return (
-      <section className="panel panel--enter">
+      <section className="panel panel--enter library-panel">
         <div className="panel__head">
           <h2>Library</h2>
         </div>
@@ -265,6 +279,7 @@ export function TrackTable({
                   <th aria-label="Order" />
                   <th>Title</th>
                   <th>Artist</th>
+                  <th>Category</th>
                   <th className="hide-sm">Source</th>
                   <th className="hide-sm">Link</th>
                   <th>Actions</th>
@@ -309,6 +324,13 @@ export function TrackTable({
                           {t.title}
                         </td>
                         <td title={t.artist}>{t.artist || '—'}</td>
+                        <td title={t.category || undefined}>
+                          {t.category ? (
+                            <span className="category-chip">{t.category}</span>
+                          ) : (
+                            <span className="muted">—</span>
+                          )}
+                        </td>
                         <td className="hide-sm">
                           <span className="source-chip">{t.source}</span>
                         </td>
@@ -391,14 +413,64 @@ export function TrackTable({
   )
 
   return (
-    <section className="panel panel--enter">
+    <section className="panel panel--enter library-panel">
       <div className="panel__head">
         <h2>Library</h2>
+        <div className="panel__head-actions">
+          <button
+            type="button"
+            className="btn primary"
+            disabled={!hasLibraryTracks}
+            onClick={onPlayAll}
+            title="Play every track in order"
+          >
+            Play all
+          </button>
+          {categoryFilter && (
+            <button
+              type="button"
+              className="btn ghost"
+              disabled={tracks.length === 0}
+              onClick={() => onPlayCategory(categoryFilter)}
+              title={`Play all tracks in “${categoryFilter}”`}
+            >
+              Play “{categoryFilter}”
+            </button>
+          )}
+        </div>
         <span className="muted">Drag the handle to reorder · click a track to play</span>
       </div>
 
+      {categories.length > 0 && !categoryFilter && (
+        <div className="category-playbar" aria-label="Play by category">
+          {categories.map((c) => (
+            <button
+              key={c}
+              type="button"
+              className="btn ghost category-playbar__btn"
+              onClick={() => onPlayCategory(c)}
+              title={`Play all in ${c}`}
+            >
+              Play {c}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {queuePosition && (
+        <p className="note queue-status">
+          Queue {queuePosition.index + 1} / {queuePosition.total}
+        </p>
+      )}
+
       {activeTrack ? (
-        <PlaybackProvider key={activeTrack.id} track={activeTrack} onDuration={onDuration}>
+        <PlaybackProvider
+          key={activeTrack.id}
+          track={activeTrack}
+          onDuration={onDuration}
+          onMetadata={onMetadata}
+          onEnded={onEnded}
+        >
           {!activeOnPage && (
             <div className="player-dock">
               <PlayerControls />
@@ -429,6 +501,7 @@ export function TrackTable({
       {editing && (
         <EditTrackModal
           track={editing}
+          categories={categories}
           onClose={() => setEditing(null)}
           onSave={(patch) => onUpdate(editing.id, patch)}
         />

@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { gistUrl } from '../lib/gist'
 import type { GistSettings } from '../types'
 
@@ -40,7 +41,7 @@ export function SettingsModal({
     }
   }
 
-  return (
+  return createPortal(
     <div className="modal-backdrop" role="presentation" onClick={onClose}>
       <div
         className="modal modal--wide"
@@ -136,6 +137,7 @@ export function SettingsModal({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }

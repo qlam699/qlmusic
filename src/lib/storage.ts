@@ -32,7 +32,21 @@ export function loadPlaylistCache(): PlaylistDocument | null {
   try {
     const raw = localStorage.getItem(CACHE_KEY)
     if (!raw) return null
-    return JSON.parse(raw) as PlaylistDocument
+    const parsed = JSON.parse(raw) as PlaylistDocument
+    return {
+      ...parsed,
+      tracks: (parsed.tracks ?? []).map((t, i) => ({
+        ...t,
+        id: t.id || crypto.randomUUID(),
+        title: t.title || 'Untitled',
+        artist: t.artist || '',
+        category: (t.category ?? '').trim(),
+        url: t.url || '',
+        durationSec: t.durationSec ?? null,
+        source: t.source === 'soundcloud' ? 'soundcloud' : 'youtube',
+        order: typeof t.order === 'number' ? t.order : i,
+      })),
+    }
   } catch {
     return null
   }

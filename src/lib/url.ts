@@ -25,22 +25,43 @@ export function normalizeUrl(url: string): string {
   return url.trim()
 }
 
-export function extractYouTubeId(url: string): string | null {
+function youtubeHost(url: string): URL | null {
   try {
     const u = new URL(url.trim())
     const host = u.hostname.replace(/^www\./, '').toLowerCase()
-    if (host === 'youtu.be') {
-      return u.pathname.slice(1).split('/')[0] || null
-    }
-    if (host.endsWith('youtube.com')) {
-      if (u.pathname === '/watch') return u.searchParams.get('v')
-      const shorts = u.pathname.match(/^\/(?:shorts|embed|live)\/([^/]+)/)
-      if (shorts) return shorts[1]
-    }
+    if (host === 'youtu.be' || host.endsWith('youtube.com')) return u
     return null
   } catch {
     return null
   }
+}
+
+export function extractYouTubeId(url: string): string | null {
+  const u = youtubeHost(url)
+  if (!u) return null
+  const host = u.hostname.replace(/^www\./, '').toLowerCase()
+  if (host === 'youtu.be') {
+    return u.pathname.slice(1).split('/')[0] || null
+  }
+  if (u.pathname === '/watch') return u.searchParams.get('v')
+  const shorts = u.pathname.match(/^\/(?:shorts|embed|live)\/([^/]+)/)
+  if (shorts) return shorts[1]
+  return null
+}
+
+/** Playlist or mix id (`list=`), including radio mixes such as `RDxxxx`. */
+export function extractYouTubePlaylistId(url: string): string | null {
+  const u = youtubeHost(url)
+  if (!u) return null
+  const list = u.searchParams.get('list')?.trim()
+  return list || null
+}
+
+/** Watch URL without playlist params, so oEmbed can resolve the video itself. */
+export function canonicalYouTubeWatchUrl(url: string): string | null {
+  const id = extractYouTubeId(url)
+  if (!id) return null
+  return `https://www.youtube.com/watch?v=${id}`
 }
 
 export function formatDuration(sec: number | null | undefined): string {

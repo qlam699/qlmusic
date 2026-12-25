@@ -66,6 +66,7 @@ export default function App() {
           onDuration={store.setDurationIfEmpty}
           onMetadata={store.setPlaybackMeta}
           onEnded={store.playNextInQueue}
+          onPlaybackStart={store.incrementPlayCount}
           onPlayAll={store.playAll}
           onPlayCategory={store.playCategory}
         />

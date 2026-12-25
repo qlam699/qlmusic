@@ -8,6 +8,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react'
 import type { Track } from '../types'
+import type { PlayAllSort } from '../lib/playlist'
 import { EditTrackModal } from './EditTrackModal'
 import { PlaybackProvider, PlayerControls } from './Player'
 
@@ -22,15 +23,16 @@ interface TrackTableProps {
   onSelect: (id: string) => void
   onDelete: (id: string) => void
   onReorder: (orderedIds: string[]) => void
-  onUpdate: (id: string, patch: Partial<Omit<Track, 'id'>>) => void
+  onUpdate: (id: string, patch: Partial<Omit<Track, 'id' | 'playCount'>>) => void
   onDuration: (trackId: string, durationSec: number) => void
   onMetadata?: (trackId: string, meta: { title?: string; artist?: string; videoId?: string }) => void
   onEnded?: () => void
-  onPlayAll: () => void
+  onPlaybackStart: (trackId: string) => void
+  onPlayAll: (sort: PlayAllSort) => void
   onPlayCategory: (category: string) => void
 }
 
-const COL_COUNT = 8
+const COL_COUNT = 9
 const PAGE_SIZE = 30
 
 function sameIds(a: string[], b: string[]) {
@@ -52,6 +54,7 @@ export function TrackTable({
   onDuration,
   onMetadata,
   onEnded,
+  onPlaybackStart,
   onPlayAll,
   onPlayCategory,
 }: TrackTableProps) {
@@ -61,6 +64,7 @@ export function TrackTable({
   const [editing, setEditing] = useState<Track | null>(null)
   const [page, setPage] = useState(1)
   const [pageSearch, setPageSearch] = useState(search)
+  const [playAllSort, setPlayAllSort] = useState<PlayAllSort>('title-asc')
   const playerRowRef = useRef<HTMLTableRowElement>(null)
   const tbodyRef = useRef<HTMLTableSectionElement>(null)
   const prevActiveId = useRef<string | null>(null)
@@ -279,6 +283,7 @@ export function TrackTable({
                   <th aria-label="Order" />
                   <th>Title</th>
                   <th>Artist</th>
+                  <th>Plays</th>
                   <th>Category</th>
                   <th className="hide-sm">Source</th>
                   <th className="hide-sm">Link</th>
@@ -324,6 +329,7 @@ export function TrackTable({
                           {t.title}
                         </td>
                         <td title={t.artist}>{t.artist || '—'}</td>
+                        <td className="muted">{t.playCount}</td>
                         <td title={t.category || undefined}>
                           {t.category ? (
                             <span className="category-chip">{t.category}</span>
@@ -368,7 +374,7 @@ export function TrackTable({
                       {isActive && activeTrack && (
                         <tr className="player-row" ref={playerRowRef}>
                           <td colSpan={COL_COUNT}>
-                            <PlayerControls />
+                            <PlayerControls onEdit={() => setEditing(activeTrack)} />
                           </td>
                         </tr>
                       )}
@@ -421,11 +427,24 @@ export function TrackTable({
             type="button"
             className="btn primary"
             disabled={!hasLibraryTracks}
-            onClick={onPlayAll}
-            title="Play every track in order"
+            onClick={() => onPlayAll(playAllSort)}
+            title="Play every track in the selected order"
           >
             Play all
           </button>
+          <label className="play-sort">
+            <span className="muted">Sort</span>
+            <select
+              aria-label="Play All sorting"
+              value={playAllSort}
+              onChange={(e) => setPlayAllSort(e.target.value as PlayAllSort)}
+            >
+              <option value="title-asc">Title (A–Z)</option>
+              <option value="title-desc">Title (Z–A)</option>
+              <option value="plays-desc">Most played</option>
+              <option value="plays-asc">Least played</option>
+            </select>
+          </label>
           {categoryFilter && (
             <button
               type="button"
@@ -470,10 +489,11 @@ export function TrackTable({
           onDuration={onDuration}
           onMetadata={onMetadata}
           onEnded={onEnded}
+          onPlaybackStart={onPlaybackStart}
         >
           {!activeOnPage && (
             <div className="player-dock">
-              <PlayerControls />
+              <PlayerControls onEdit={() => setEditing(activeTrack)} />
             </div>
           )}
 

@@ -10,6 +10,12 @@ import {
 import type { GistSettings, PlaylistDocument, ToastMessage, Track } from '../types'
 import { detectSource, extractYouTubeId, extractYouTubePlaylistId, normalizeUrl } from '../lib/url'
 import { fetchOEmbed } from '../lib/oembed'
+import {
+  incrementTrackPlayCount,
+  sortTracksForPlayback,
+  updateTrackDetails,
+  type PlayAllSort,
+} from '../lib/playlist'
 
 function sortTracks(tracks: Track[]): Track[] {
   return [...tracks].sort((a, b) => a.order - b.order)
@@ -55,6 +61,7 @@ export function usePlaylistStore() {
   }, [])
 
   const persistLocal = useCallback((next: PlaylistDocument) => {
+    docRef.current = next
     setDoc(next)
     savePlaylistCache(next)
   }, [])
@@ -195,9 +202,18 @@ export function usePlaylistStore() {
     setActiveId(ids[0])
   }, [])
 
-  const playAll = useCallback(() => {
-    playQueue(sortTracks(doc.tracks).map((t) => t.id))
+  const playAll = useCallback((sort: PlayAllSort) => {
+    playQueue(sortTracksForPlayback(doc.tracks, sort).map((t) => t.id))
   }, [doc.tracks, playQueue])
+
+  const incrementPlayCount = useCallback(
+    (id: string) => {
+      const current = docRef.current
+      if (!current.tracks.some((track) => track.id === id)) return
+      scheduleSave(bumpDoc(incrementTrackPlayCount(current.tracks, id)))
+    },
+    [scheduleSave],
+  )
 
   const playCategory = useCallback(
     (category: string) => {
@@ -252,6 +268,7 @@ export function usePlaylistStore() {
         durationSec: null,
         source,
         order: doc.tracks.length,
+        playCount: 0,
       }
       scheduleSave(bumpDoc([...doc.tracks, track]))
       return track
@@ -260,10 +277,10 @@ export function usePlaylistStore() {
   )
 
   const updateTrack = useCallback(
-    (id: string, patch: Partial<Omit<Track, 'id'>>) => {
+    (id: string, patch: Partial<Omit<Track, 'id' | 'playCount'>>) => {
       const tracks = doc.tracks.map((t) => {
         if (t.id !== id) return t
-        const next = { ...t, ...patch }
+        const next = updateTrackDetails(t, patch)
         if (patch.category != null) next.category = patch.category.trim()
         if (patch.url) {
           const source = detectSource(patch.url)
@@ -408,6 +425,7 @@ export function usePlaylistStore() {
     queueIds,
     queuePosition,
     playAll,
+    incrementPlayCount,
     playCategory,
     playNextInQueue,
     search,

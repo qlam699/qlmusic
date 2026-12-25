@@ -6,7 +6,7 @@ interface EditTrackModalProps {
   track: Track
   categories: string[]
   onClose: () => void
-  onSave: (patch: Partial<Omit<Track, 'id'>>) => void
+  onSave: (patch: Partial<Omit<Track, 'id' | 'playCount'>>) => void
 }
 
 export function EditTrackModal({ track, categories, onClose, onSave }: EditTrackModalProps) {

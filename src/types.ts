@@ -9,6 +9,7 @@ export interface Track {
   durationSec: number | null
   source: TrackSource
   order: number
+  playCount: number
 }
 
 export interface PlaylistDocument {

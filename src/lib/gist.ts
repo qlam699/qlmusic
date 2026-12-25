@@ -1,5 +1,6 @@
 import type { GistSettings, PlaylistDocument } from '../types'
 import { emptyPlaylist } from './storage'
+import { normalizePlayCount } from './playlist'
 
 interface GistResponse {
   id: string
@@ -52,6 +53,7 @@ export function parsePlaylistJson(content: string): PlaylistDocument {
           t.durationSec == null || t.durationSec === 0 ? null : Number(t.durationSec),
         source: t.source === 'soundcloud' ? 'soundcloud' : 'youtube',
         order: typeof t.order === 'number' ? t.order : i,
+        playCount: normalizePlayCount(t.playCount),
       }
     }),
   }

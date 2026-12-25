@@ -1,4 +1,5 @@
 import type { GistSettings, PlaylistDocument } from '../types'
+import { normalizePlayCount } from './playlist'
 
 const SETTINGS_KEY = 'qlmusic.settings'
 const CACHE_KEY = 'qlmusic.playlist'
@@ -45,6 +46,7 @@ export function loadPlaylistCache(): PlaylistDocument | null {
         durationSec: t.durationSec ?? null,
         source: t.source === 'soundcloud' ? 'soundcloud' : 'youtube',
         order: typeof t.order === 'number' ? t.order : i,
+        playCount: normalizePlayCount(t.playCount),
       })),
     }
   } catch {

@@ -8,7 +8,7 @@ Link: https://qlam699.github.io/qlmusic/
 
 ### Music playback
 - Play music from YouTube and SoundCloud links.
-- **Play All**: Play every track sequentially, from first to last, following the web playlist order.
+- **Play All**: Play every track sequentially, sorted by title or play count in either direction.
 - **Play Category**: Play tracks belonging to a selected category.
 - Automatically advance to the next track when the current track finishes.
 - Play, pause, seek, adjust volume, and mute audio.
@@ -21,6 +21,8 @@ Link: https://qlam699.github.io/qlmusic/
 - Add tracks using YouTube or SoundCloud URLs.
 - Automatically fetch track titles and artist information when available.
 - Edit track titles, artists, categories, and URLs.
+- Replace unavailable track links without changing the track ID or play count.
+- Track read-only play counts across local cache and Gist sync.
 - Delete tracks from the playlist.
 - Reorder tracks using drag and drop.
 - Organize tracks into categories.

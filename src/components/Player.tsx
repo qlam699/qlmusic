@@ -41,6 +41,7 @@ declare global {
           PAUSE: string
           FINISH: string
           PLAY_PROGRESS: string
+          ERROR: string
         }
       }
     }
@@ -170,11 +171,19 @@ interface PlaybackProviderProps {
   onDuration: (trackId: string, durationSec: number) => void
   onMetadata?: (trackId: string, meta: { title?: string; artist?: string; videoId?: string }) => void
   onEnded?: () => void
+  onPlaybackStart?: (trackId: string) => void
   children: ReactNode
 }
 
 /** Keeps the audio engine mounted while the track is active — UI can move freely. */
-export function PlaybackProvider({ track, onDuration, onMetadata, onEnded, children }: PlaybackProviderProps) {
+export function PlaybackProvider({
+  track,
+  onDuration,
+  onMetadata,
+  onEnded,
+  onPlaybackStart,
+  children,
+}: PlaybackProviderProps) {
   const mountRef = useRef<HTMLDivElement>(null)
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const ytRef = useRef<YTPlayer | null>(null)
@@ -185,6 +194,8 @@ export function PlaybackProvider({ track, onDuration, onMetadata, onEnded, child
   const onDurationRef = useRef(onDuration)
   const onMetadataRef = useRef(onMetadata)
   const onEndedRef = useRef(onEnded)
+  const onPlaybackStartRef = useRef(onPlaybackStart)
+  const wasPlayingRef = useRef(false)
 
   const [ready, setReady] = useState(false)
   const [playing, setPlaying] = useState(false)
@@ -210,6 +221,10 @@ export function PlaybackProvider({ track, onDuration, onMetadata, onEnded, child
   useEffect(() => {
     onEndedRef.current = onEnded
   }, [onEnded])
+
+  useEffect(() => {
+    onPlaybackStartRef.current = onPlaybackStart
+  }, [onPlaybackStart])
 
   useEffect(() => {
     volumeRef.current = volume
@@ -256,6 +271,7 @@ export function PlaybackProvider({ track, onDuration, onMetadata, onEnded, child
   useEffect(() => {
     let cancelled = false
     autoPlayedRef.current = false
+    wasPlayingRef.current = false
     setReady(false)
     setPlaying(false)
     setPlaybackError(null)
@@ -341,9 +357,12 @@ export function PlaybackProvider({ track, onDuration, onMetadata, onEnded, child
                 return
               }
               setPlaying(false)
+              wasPlayingRef.current = false
               setReady(true)
               setPlaybackError(
-                playlistId
+                e.data === 100
+                  ? 'This video could not be found (404). Replace its URL or edit its metadata.'
+                  : playlistId
                   ? 'This mix can’t be played here'
                   : 'This video can’t be played here',
               )
@@ -360,15 +379,19 @@ export function PlaybackProvider({ track, onDuration, onMetadata, onEnded, child
                 }
               }
               if (state === window.YT.PlayerState.PLAYING) {
+                if (!wasPlayingRef.current) onPlaybackStartRef.current?.(track.id)
+                wasPlayingRef.current = true
                 setPlaying(true)
                 setPlaybackError(null)
                 startYtTick()
                 notePlayingVideo(e.target)
               } else if (state === window.YT.PlayerState.PAUSED) {
+                wasPlayingRef.current = false
                 setPlaying(false)
                 stopTick()
                 setCurrent(e.target.getCurrentTime() || 0)
               } else if (state === window.YT.PlayerState.ENDED) {
+                wasPlayingRef.current = false
                 stopTick()
                 setCurrent(0)
                 if (repeatRef.current) {
@@ -418,13 +441,19 @@ export function PlaybackProvider({ track, onDuration, onMetadata, onEnded, child
           setReady(true)
         })
         widget.bind(window.SC.Widget.Events.PLAY, () => {
-          if (!cancelled) setPlaying(true)
+          if (cancelled) return
+          if (!wasPlayingRef.current) onPlaybackStartRef.current?.(track.id)
+          wasPlayingRef.current = true
+          setPlaying(true)
         })
         widget.bind(window.SC.Widget.Events.PAUSE, () => {
-          if (!cancelled) setPlaying(false)
+          if (cancelled) return
+          wasPlayingRef.current = false
+          setPlaying(false)
         })
         widget.bind(window.SC.Widget.Events.FINISH, () => {
           if (cancelled) return
+          wasPlayingRef.current = false
           setCurrent(0)
           if (repeatRef.current) {
             widget.seekTo(0)
@@ -438,9 +467,19 @@ export function PlaybackProvider({ track, onDuration, onMetadata, onEnded, child
           if (cancelled || data?.currentPosition == null) return
           setCurrent(data.currentPosition / 1000)
         })
+        widget.bind(window.SC.Widget.Events.ERROR, () => {
+          if (!cancelled) {
+            setPlaybackError(
+              'This SoundCloud track could not be played. Replace its URL or edit its metadata.',
+            )
+          }
+        })
       })
       .catch(() => {
-        if (!cancelled) setReady(true)
+        if (!cancelled) {
+          setReady(true)
+          setPlaybackError('The SoundCloud player could not be loaded. Check the URL or edit the track.')
+        }
       })
 
     return () => {
@@ -579,7 +618,7 @@ export function PlaybackProvider({ track, onDuration, onMetadata, onEnded, child
 }
 
 /** Visual controls only — safe to mount/unmount without stopping audio. */
-export function PlayerControls() {
+export function PlayerControls({ onEdit }: { onEdit?: () => void }) {
   const {
     track,
     ready,
@@ -606,7 +645,16 @@ export function PlayerControls() {
         <span className="eyebrow">Now playing</span>
         <span className="muted">{track.source}</span>
       </div>
-      {playbackError && <p className="inline-error">{playbackError}</p>}
+      {playbackError && (
+        <div className="inline-error">
+          {playbackError}{' '}
+          {onEdit && (
+            <button type="button" className="btn ghost" onClick={onEdit}>
+              Edit track
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="audio-player__row audio-player__row--controls">
         <button
